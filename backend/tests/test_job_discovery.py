@@ -6,13 +6,13 @@ import pytest
 
 from backend.app.job_discovery import JobDiscoveryService
 from backend.app.job_providers import (
+    AdzunaProvider,
     MAX_PROVIDER_RESPONSE_BYTES,
     JobProvider,
     JobProviderError,
     JobProviderRateLimited,
     JobProviderUnauthorized,
     JobSearchQuery,
-    JoobleProvider,
     NormalizedJob,
     ProviderPage,
     configured_job_providers,
@@ -53,116 +53,221 @@ class FakeProvider(JobProvider):
         return ProviderPage(self.jobs, self.total, query.page, query.per_page)
 
 
-def test_jooble_adapter_builds_regional_post_and_normalizes_attributed_jobs():
+def test_provider_configuration_uses_only_licensed_adzuna_setup():
+    assert configured_job_providers({}) == []
+    assert configured_job_providers(
+        {"JOOBLE_API_KEY": "ignored-dummy", "JOOBLE_COUNTRY": "in"}
+    ) == []
+    credentials = {"ADZUNA_APP_ID": "dummy-id", "ADZUNA_APP_KEY": "dummy-key"}
+    assert configured_job_providers(credentials) == []
+    assert configured_job_providers(
+        {**credentials, "ADZUNA_LISTINGS_ENABLED": "true"}
+    )[0].name == "Adzuna"
+    assert configured_job_providers(
+        {
+            **credentials,
+            "ADZUNA_LISTINGS_ENABLED": "true",
+            "JOOBLE_API_KEY": "ignored-dummy-value",
+            "JOOBLE_COUNTRY": "in",
+        }
+    )[0].name == "Adzuna"
+
+
+def test_adzuna_provider_is_missing_without_both_credentials():
+    assert configured_job_providers(
+        {"ADZUNA_APP_ID": "dummy-id", "ADZUNA_LISTINGS_ENABLED": "true"}
+    ) == []
+    assert configured_job_providers(
+        {"ADZUNA_APP_KEY": "dummy-key", "ADZUNA_LISTINGS_ENABLED": "true"}
+    ) == []
+
+
+def test_adzuna_adapter_builds_india_get_and_normalizes_results():
     received = {}
     payload = {
-        "totalCount": 1,
-        "jobs": [
+        "count": 19,
+        "results": [
             {
-                "id": 987,
+                "id": "adzuna-123",
                 "title": "Python Developer",
-                "company": "Example Company",
-                "location": "Bengaluru",
-                "snippet": "Python backend role",
-                "source": "Employer Board",
-                "type": "Full-time",
-                "link": "https://in.jooble.org/jdp/987",
-                "updated": "2026-12-20T12:00:00Z",
+                "company": {"display_name": "Example Systems"},
+                "location": {"display_name": "Bengaluru, Karnataka"},
+                "description": "Build and maintain Python services.",
+                "redirect_url": "http://adzuna.in/jobs/land/ad/adzuna-123",
+                "salary_min": 900000,
+                "salary_max": 1200000,
+                "salary_is_predicted": 1,
+                "contract_time": "full_time",
+                "contract_type": "permanent",
+                "created": "2026-12-20T12:00:00Z",
             }
         ],
     }
 
     def opener(request, timeout):
-        received["url"] = request.full_url
-        received["body"] = json.loads(request.data)
+        from urllib.parse import parse_qs, urlsplit
+
+        received["url"] = urlsplit(request.full_url)
+        received["params"] = parse_qs(received["url"].query)
+        received["method"] = request.get_method()
         received["timeout"] = timeout
         return BytesIO(json.dumps(payload).encode("utf-8"))
 
-    provider = JoobleProvider("secret-key", "in", opener=opener, timeout=3)
-    page = provider.search(JobSearchQuery("Python developer", "Bengaluru", 2, 10))
+    provider = AdzunaProvider(
+        "dummy-app-id", "dummy-app-key", opener=opener, timeout=3
+    )
+    page = provider.search(
+        JobSearchQuery("Python developer", "Bengaluru", page=2, per_page=5)
+    )
 
-    assert received["url"] == "https://in.jooble.org/api/secret-key"
-    assert received["body"] == {
-        "keywords": "Python developer",
-        "location": "Bengaluru",
-        "page": "2",
-        "ResultOnPage": 10,
-        "companysearch": False,
+    assert received["url"].netloc == "api.adzuna.com"
+    assert received["url"].path == "/v1/api/jobs/in/search/2"
+    assert received["params"] == {
+        "app_id": ["dummy-app-id"],
+        "app_key": ["dummy-app-key"],
+        "results_per_page": ["5"],
+        "what": ["Python developer"],
+        "where": ["Bengaluru"],
+        "content-type": ["application/json"],
     }
+    assert received["method"] == "GET"
     assert received["timeout"] == 3
-    assert page.total == 1
-    assert page.jobs[0].provider == "Jooble"
-    assert page.jobs[0].provider_job_id == "987"
-    assert page.jobs[0].attribution == "Jooble · Employer Board"
-    assert page.jobs[0].category is None
-    assert page.jobs[0].experience_level is None
-    assert page.jobs[0].work_mode is None
+    assert page.total == 19
+    assert page.page == 2
+    assert page.per_page == 5
+    result = page.jobs[0]
+    assert result.provider == "Adzuna"
+    assert result.provider_job_id == "adzuna-123"
+    assert result.title == "Python Developer"
+    assert result.company == "Example Systems"
+    assert result.location == "Bengaluru, Karnataka"
+    assert result.summary == "Build and maintain Python services."
+    assert result.url == "http://adzuna.in/jobs/land/ad/adzuna-123"
+    assert result.salary == "900000–1200000 (estimated by Adzuna)"
+    assert result.employment_type == "full_time · permanent"
+    assert result.updated_at == "2026-12-20T12:00:00Z"
+    assert result.attribution == "Adzuna"
 
 
-@pytest.mark.parametrize("status, error_type", [(403, JobProviderUnauthorized), (429, JobProviderRateLimited)])
-def test_jooble_adapter_maps_provider_access_and_quota_errors_without_key_leak(
-    status, error_type
-):
+def test_adzuna_adapter_handles_missing_optional_fields_and_unsafe_urls():
+    payload = {
+        "count": 2,
+        "results": [
+            {
+                "id": "without-optionals",
+                "title": "Teaching Assistant",
+                "redirect_url": "https://www.adzuna.in/jobs/land/ad/one",
+            },
+            {"id": "unsafe", "title": "Unsafe", "redirect_url": "javascript:alert(1)"},
+        ],
+    }
+    provider = AdzunaProvider(
+        "dummy-app-id",
+        "dummy-app-key",
+        opener=lambda *_args, **_kwargs: BytesIO(json.dumps(payload).encode("utf-8")),
+    )
+
+    page = provider.search(JobSearchQuery("Teacher", "India"))
+
+    assert len(page.jobs) == 1
+    result = page.jobs[0]
+    assert result.company == ""
+    assert result.location == ""
+    assert result.summary == ""
+    assert result.salary is None
+    assert result.employment_type is None
+    assert result.updated_at is None
+    assert result.attribution == "Adzuna"
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type"),
+    [
+        (401, JobProviderUnauthorized),
+        (403, JobProviderUnauthorized),
+        (429, JobProviderRateLimited),
+        (500, JobProviderError),
+    ],
+)
+def test_adzuna_adapter_maps_http_errors_without_credential_leaks(status, error_type):
     def opener(_request, timeout):
-        raise HTTPError("https://in.jooble.org", status, "upstream detail", {}, BytesIO())
+        raise HTTPError(
+            "https://api.adzuna.com/private-query", status, "private upstream body",
+            {}, BytesIO(),
+        )
 
-    provider = JoobleProvider("secret-key", "in", opener=opener)
+    provider = AdzunaProvider("dummy-app-id", "dummy-app-key", opener=opener)
 
     with pytest.raises(error_type) as error:
-        provider.search(JobSearchQuery("Python developer", "Bengaluru"))
-    assert "secret-key" not in str(error.value)
-    assert "upstream detail" not in str(error.value)
+        provider.search(JobSearchQuery("Python", "India"))
+
+    assert "dummy-app-key" not in str(error.value)
+    assert "private upstream body" not in str(error.value)
 
 
-def test_jooble_adapter_rejects_malformed_payload_and_unsafe_job_url():
-    def opener(_request, timeout):
-        return BytesIO(
-            json.dumps(
-                {
-                    "jobs": [
-                        {"id": 1, "title": "Unsafe", "company": "Example", "link": "http://bad.test"},
-                        {"id": 2, "title": "Python Developer", "company": "Example", "link": "https://safe.test/job"},
-                    ]
-                }
-            ).encode("utf-8")
-        )
-
-    result = JoobleProvider("key", "in", opener=opener).search(
-        JobSearchQuery("Python", "India")
+def test_adzuna_adapter_maps_timeout_and_rejects_bad_payloads():
+    provider = AdzunaProvider(
+        "dummy-app-id",
+        "dummy-app-key",
+        opener=lambda *_args, **_kwargs: (_ for _ in ()).throw(TimeoutError()),
     )
-    assert len(result.jobs) == 1
-    assert result.jobs[0].url == "https://safe.test/job"
+    with pytest.raises(JobProviderError, match="temporarily unavailable"):
+        provider.search(JobSearchQuery("Python", "India"))
 
+    provider = AdzunaProvider(
+        "dummy-app-id",
+        "dummy-app-key",
+        opener=lambda *_args, **_kwargs: BytesIO(b"[]"),
+    )
     with pytest.raises(JobProviderError, match="unsupported response"):
-        JoobleProvider(
-            "key", "in", opener=lambda *_args, **_kwargs: BytesIO(b"[]")
-        ).search(JobSearchQuery("Python", "India"))
+        provider.search(JobSearchQuery("Python", "India"))
 
 
-def test_jooble_adapter_caps_provider_response_size():
-    def opener(_request, timeout):
-        return BytesIO(b" " * (MAX_PROVIDER_RESPONSE_BYTES + 1))
-
-    with pytest.raises(JobProviderError, match="oversized"):
-        JoobleProvider("key", "in", opener=opener).search(
-            JobSearchQuery("Python", "India")
-        )
-
-
-def test_provider_configuration_requires_key_and_country():
-    assert configured_job_providers({}) == []
-    assert configured_job_providers({"JOOBLE_API_KEY": "configured"}) == []
-    assert configured_job_providers({"JOOBLE_COUNTRY": "in"}) == []
-    providers = configured_job_providers(
-        {"JOOBLE_API_KEY": "configured", "JOOBLE_COUNTRY": "in"}
+def test_adzuna_adapter_enforces_response_size_limit():
+    provider = AdzunaProvider(
+        "dummy-app-id",
+        "dummy-app-key",
+        opener=lambda *_args, **_kwargs: BytesIO(
+            b" " * (MAX_PROVIDER_RESPONSE_BYTES + 1)
+        ),
     )
-    assert len(providers) == 1
-    assert providers[0].name == "Jooble"
+    with pytest.raises(JobProviderError, match="oversized"):
+        provider.search(JobSearchQuery("Python", "India"))
+
+
+def test_adzuna_duplicate_results_are_removed_by_provider_neutral_service():
+    result = {
+        "id": "same-id",
+        "title": "Python Developer",
+        "redirect_url": "https://www.adzuna.in/jobs/land/ad/same-id",
+    }
+    provider = AdzunaProvider(
+        "dummy-app-id",
+        "dummy-app-key",
+        opener=lambda *_args, **_kwargs: BytesIO(
+            json.dumps({"count": 2, "results": [result, result]}).encode("utf-8")
+        ),
+    )
+
+    page = provider.search(JobSearchQuery("Python", "Bengaluru"))
+    discovery = JobDiscoveryService([FakeProvider("Adzuna", page.jobs, total=2)])
+    deduplicated = discovery.search(JobSearchQuery("Python", "Bengaluru"))
+
+    assert len(deduplicated.items) == 1
+    assert deduplicated.duplicate_count == 1
 
 
 def test_discovery_service_deduplicates_across_sources_and_reports_paging():
-    first = FakeProvider("First", [job("First", "a", "https://jobs.example.test/1?utm_source=first")], total=21)
-    second = FakeProvider("Second", [job("Second", "b", "https://jobs.example.test/1?utm_source=second")], total=7)
+    first = FakeProvider(
+        "First",
+        [job("First", "a", "https://jobs.example.test/1?utm_source=first")],
+        total=21,
+    )
+    second = FakeProvider(
+        "Second",
+        [job("Second", "b", "https://jobs.example.test/1?utm_source=second")],
+        total=7,
+    )
     service = JobDiscoveryService([first, second])
 
     result = service.search(JobSearchQuery("Python", "Bengaluru", page=1, per_page=20))
@@ -177,7 +282,10 @@ def test_discovery_service_deduplicates_across_sources_and_reports_paging():
 def test_discovery_service_filters_only_explicit_normalized_fields():
     provider = FakeProvider(
         "TestBoard",
-        [job("TestBoard", "remote", work_mode="remote"), job("TestBoard", "onsite", work_mode="onsite")],
+        [
+            job("TestBoard", "remote", work_mode="remote"),
+            job("TestBoard", "onsite", work_mode="onsite"),
+        ],
     )
     result = JobDiscoveryService([provider]).search(
         JobSearchQuery("Python", "Bengaluru", work_mode="remote")
@@ -188,7 +296,7 @@ def test_discovery_service_filters_only_explicit_normalized_fields():
 
 def test_discovery_service_preserves_provider_error_type_for_api_mapping():
     service = JobDiscoveryService(
-        [FakeProvider("Jooble", error=JobProviderUnauthorized("private"))]
+        [FakeProvider("Adzuna", error=JobProviderUnauthorized("private"))]
     )
 
     with pytest.raises(JobProviderUnauthorized):
@@ -216,14 +324,17 @@ def test_discovery_api_reports_unconfigured_provider_without_fake_results(
 def test_discovery_provider_status_does_not_expose_configured_key(
     client, auth_headers
 ):
-    jooble = JoobleProvider("private-provider-key", "in", opener=lambda *_args: None)
-    client.application.extensions["job_discovery"] = JobDiscoveryService([jooble])
+    adzuna = AdzunaProvider(
+        "dummy-app-id", "dummy-app-key", opener=lambda *_args: None
+    )
+    client.application.extensions["job_discovery"] = JobDiscoveryService([adzuna])
 
     response = client.get("/api/v1/discovery/providers", headers=auth_headers)
 
     assert response.status_code == 200
-    assert response.get_json() == {"providers": [{"name": "Jooble", "filters": []}]}
-    assert "private-provider-key" not in response.get_data(as_text=True)
+    assert response.get_json() == {"providers": [{"name": "Adzuna", "filters": []}]}
+    assert "dummy-app-id" not in response.get_data(as_text=True)
+    assert "dummy-app-key" not in response.get_data(as_text=True)
 
 
 @pytest.mark.parametrize(
@@ -271,9 +382,11 @@ def test_discovery_api_returns_normalized_page_from_an_injected_provider(
     assert provider.received[0].page == 2
 
 
-def test_discovery_api_rejects_filters_jooble_cannot_verify(client, auth_headers):
-    jooble = JoobleProvider("key", "in", opener=lambda *_args: None)
-    client.application.extensions["job_discovery"] = JobDiscoveryService([jooble])
+def test_discovery_api_rejects_filters_adzuna_cannot_verify(client, auth_headers):
+    adzuna = AdzunaProvider(
+        "dummy-app-id", "dummy-app-key", opener=lambda *_args: None
+    )
+    client.application.extensions["job_discovery"] = JobDiscoveryService([adzuna])
 
     response = client.get(
         "/api/v1/discovery/search?keyword=Python&location=India&work_mode=remote",
@@ -287,7 +400,11 @@ def test_discovery_api_rejects_filters_jooble_cannot_verify(client, auth_headers
 @pytest.mark.parametrize(
     ("provider_error", "status", "code"),
     [
-        (JobProviderUnauthorized("must not leak"), 502, "provider_authentication_failed"),
+        (
+            JobProviderUnauthorized("must not leak"),
+            502,
+            "provider_authentication_failed",
+        ),
         (JobProviderRateLimited("must not leak"), 503, "provider_rate_limited"),
         (JobProviderError("must not leak"), 502, "provider_error"),
     ],

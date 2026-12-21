@@ -2,7 +2,7 @@
 
 **Status date:** 2026-12-21
 **Base commit:** local `master`, `4676a74` (`feat: complete JobPilot backend MVP and tests`)
-**Current worktree:** implementation and tests are complete locally; provider access is not configured and no live deployment has been verified.
+**Current worktree:** Adzuna India adapter, attribution UI, and mocked tests are complete locally; account access and licensing are unverified, listings are disabled, and no live Adzuna request has been made.
 **Scope:** current implementation status and remaining roadmap.
 
 > The linked GitHub repository could not be opened from this environment. Findings describe the local worktree. No deployment to a live PostgreSQL/Redis service has been performed.
@@ -11,7 +11,7 @@
 
 The product direction is an AI-assisted job discovery, matching, resume support, and application management platform for IT and teaching professionals. The repository currently implements a **full-stack job-tracking MVP**, not the complete product. Its live functionality is a responsive browser dashboard, account registration/login, token-protected job application CRUD, and database-aware health checks. Local tests use SQLite; production configuration requires PostgreSQL.
 
-Gemini/LangGraph workflows and phrase matching are implemented; live Gemini calls have not been verified. JP-004 adds a provider-neutral discovery service, a Jooble REST adapter, authenticated search endpoints, and a Flask-served discovery page. No provider credentials are configured, so live listing results are currently unavailable. There is no separate React toolchain or external application submission. Candidate profiles, preferences, resumes, tracking, matching, and draft assistance have integrated UI flows. The app does not invent vacancies.
+Gemini/LangGraph workflows and phrase matching are implemented; live Gemini calls have not been verified. JP-004 provides a provider-neutral discovery service, authenticated search endpoints, a Flask-served discovery page, and an Adzuna India adapter. Adzuna listings require server credentials and an explicit licensing gate, which defaults off. There is no separate React toolchain or external application submission. Candidate profiles, preferences, resumes, tracking, matching, and draft assistance have integrated UI flows. The app does not invent vacancies.
 
 ## 2. Current architecture
 
@@ -52,7 +52,7 @@ Waitress WSGI entry point (backend/run.py)
 | Web frontend | Landing, registration/login, overview, discovery search, application list/details/create/edit, profile, resume library, matching, AI assistance, settings, and logout views served at `/`. |
 | Resume management | Authenticated PDF/DOCX/TXT upload, extraction, metadata, text preview, download, and delete. |
 | Matching | Exact phrase overlap for candidate-entered skills, teaching subjects, and target roles with matched/missing evidence. |
-| Job discovery | Authenticated provider status/search API; Jooble adapter requires server-side regional key; normalized source attribution; duplicate detection; provider failures mapped to sanitized API errors; no listings fabricated or stored. |
+| Job discovery | Authenticated provider status/search API; India Adzuna adapter; per-listing Adzuna attribution; server-only credentials; explicit disabled-by-default licence gate; duplicate detection; sanitized provider errors; no listings fabricated or stored. |
 | AI assistance | Consent-gated Gemini/LangGraph resume analysis, job-description analysis, resume suggestions, cover-letter drafts, and recruiter messages. Requires server API key; live calls not verified. |
 | Persistence | SQLAlchemy models for users, access tokens, job applications, candidate profiles, and resumes; additive Alembic migrations; no startup schema creation. |
 | CI and tests | GitHub Actions checks dependency consistency, validates Python/migration compilation, and runs pytest with coverage on pushes and pull requests to `main` and `master`. |
@@ -85,28 +85,29 @@ Current API routes:
 
 ## 4. JP-004 provider research and architecture
 
-Provider research was completed on 2026-12-21 and is detailed in [docs/JOB_PROVIDER_RESEARCH.md](docs/JOB_PROVIDER_RESEARCH.md). Jooble offers broad keyword/location search and documents a 100-request/day free limit per regional key; Adzuna requires app credentials and a licence for ongoing revenue/lead-generating product use; USAJOBS requires API-key application but offers its federal public announcement data under open reuse terms; Remotive is remote-only, delayed, attribution-bound, and has third-party redistribution restrictions. The review recommends Jooble as the first broad-market integration candidate, subject to account authorization and terms confirmation.
+Provider research was reviewed on 2026-12-21 and is detailed in [docs/JOB_PROVIDER_RESEARCH.md](docs/JOB_PROVIDER_RESEARCH.md). Adzuna's India API supports keyword/location search and requires `app_id`/`app_key`; its terms require a linked 116 × 23 pixel Adzuna label on each displayed advert. A licence is required after the 14-day commercial validation trial for ongoing revenue- or lead-generating product use. Account-specific quota and price are not published as universal values. The previous Jooble India request returned 403; Jooble is no longer selected. Public Adzuna listings remain disabled pending registration, accepted credentials, and written licence confirmation.
 
 | Integration decision | Current implementation |
 | --- | --- |
 | Provider interface | Abstract adapter contract in `backend/app/job_providers.py`; adapters declare their supported filters. |
-| Live adapter | Jooble REST API adapter uses a country-specific key from server environment only. No Jooble credentials are configured in this worktree, so it is inactive. |
+| Live adapter | Adzuna India REST adapter uses server-side `ADZUNA_APP_ID` and `ADZUNA_APP_KEY`. It is built by configuration only when both values exist and `ADZUNA_LISTINGS_ENABLED=true`; the example environment defaults to false. |
 | Search service | On-demand provider fan-out, source-preserving normalized records, paging, deduplication by provider ID/canonical HTTPS URL, explicit filter capability checks, and sanitized provider errors. |
 | Persistence | No listings table was added. Existing `JobApplication` remains the candidate-owned tracker. |
 | API/UI | Authenticated provider status and search endpoints plus a search/filter/results UI with external source links and a user-initiated ?Track this job? action. |
-| Known filter boundary | Jooble documents keyword/location search but no category, experience-level, or work-mode fields. These filter requests return `unsupported_filter`; values are not guessed from descriptions. |
-| Live evidence | Tests use provider fixtures and mock HTTP responses. No real provider request has been made. |
+| Known filter boundary | The Adzuna adapter currently searches by keyword/location only. Category, experience-level, and work-mode fields are not inferred from descriptions; unsupported filter requests return `unsupported_filter`. |
+| Attribution and licensing | Every result card shows a linked Adzuna label sized at least 116 × 23 pixels. The listing gate stays off until the written commercial/product licence is confirmed. |
+| Live evidence | Adapter and route tests use dummy credentials and mock HTTP responses. No live Adzuna request has been made. |
 
 ## 5. Missing product and platform features
 
 - Structured education and employment history plus a versioned IT/teaching skills taxonomy; core candidate profile/preferences are implemented.
 - Secure managed object storage, OCR for image-only documents, resume version history, and retention workflows. Local protected-disk storage and consent-gated AI analysis are implemented.
 - OCR for image-only resumes, structured AI output validation, provider-enabled live verification, and AI evaluation fixtures.
-- Additional authorized source adapters and live provider validation. Jooble adapter, attribution, pagination, and duplicate handling are implemented; no registered key is configured. Jooble does not explicitly expose category, experience-level, or work-mode fields.
+- Adzuna account registration, accepted credentials, account-specific quota validation, written product/commercial licence, and live smoke verification. Public listing access remains disabled.
 - Richer job compatibility scoring and personalized recommendations. Current score is explicitly limited to exact phrase coverage.
 - RAG/ChromaDB; current user resume/job text is passed directly to the workflow, with no shared retrieval corpus.
 - Explicit human approval and audit history before any external application submission. No application automation exists today.
-- Live discovery results are blocked until a registered regional provider key is configured. The search UI and service are connected, and return explicit provider-unavailable errors with no fabricated results.
+- Live discovery results are blocked until Adzuna credentials and the explicit licence gate are enabled after written permission. The search UI and service are connected and return explicit provider-unavailable errors while the gate is off.
 - Live PostgreSQL integration verification, provider deployment, and migration/restore rehearsal.
 - Email verification, password reset, account deletion/export, and refresh-token/session management. Basic login/register throttling is implemented.
 - Production hosting configuration, HTTPS/proxy settings, deployment pipeline, monitoring, and documented backup/restore drills.
@@ -188,7 +189,7 @@ There is no separate frontend runtime, deployment directory, or background task 
 - Test files cover authentication, job tracking, health/errors/routing, profile/resume workflows, AI service behavior, discovery normalization, provider failures, and runner configuration.
 - Fixtures create a new app and SQLite file for each test; the client and account fixtures build on the same app instance.
 - `pytest.ini` automatically runs coverage for `backend.app` and prints missing lines. `.coveragerc` enforces an 80% minimum.
-- Latest local verification: **120 passed, 0 failed; 90.71% application coverage**. The configured source is `backend.app` (1,120 statements, 104 missed), above the 80% threshold. API coverage is 90%, provider adapter 91%, discovery service 93%, AI workflow 100%, and resume parsing 80%.
+- Latest local verification: **130 passed, 0 failed; 90.45% application coverage**. The configured source is `backend.app` (1,152 statements, 110 missed), above the 80% threshold. API coverage is 90%, provider adapter 89%, discovery service 93%, AI workflow 100%, and resume parsing 80%.
 - Migration upgrade and autogeneration consistency, including profiles and resume records, were checked against an isolated SQLite database. This does not prove behavior against a live PostgreSQL service.
 - `backend.run.py` is outside the configured coverage source (`backend.app`), although `test_runner.py` tests its Waitress configuration. The updated workflow has not been observed running on GitHub during this audit.
 - CI runs dependency consistency, Python/migration compilation, and pytest/coverage. It does not run lint/type checks, dependency vulnerability checks, integration tests against PostgreSQL, live third-party provider tests, browser automation, image builds, or deployment.
@@ -211,9 +212,9 @@ There is no separate frontend runtime, deployment directory, or background task 
 2. **Authentication lifecycle:** login/register are throttled, but email ownership verification, password reset, refresh-token/session management, and account deletion are absent.
 3. **Public serving:** Waitress is configured, but HTTPS, proxy trust, host deployment, secret/setting management, and monitoring are platform responsibilities and not configured here.
 4. **Data lifecycle:** backups, restore testing, retention, candidate consent, and deletion/export behavior are not defined. Resume and job-search data will be sensitive personal data.
-5. **AI trust and provenance:** prompts treat source text as untrusted, API calls are consent-gated, and generated drafts require review. Provider output can still be wrong; no external application is submitted. Source listings remain absent.
+5. **AI trust and provenance:** prompts treat source text as untrusted, API calls are consent-gated, and generated drafts require review. Provider output can still be wrong; no external application is submitted. Adzuna listings remain disabled until account access and product licensing are confirmed.
 6. **Dependency maintenance:** versions are pinned, but no Dependabot/Renovate policy, software bill of materials, or dependency security scan is present.
-7. **Coverage boundaries:** current total is 92.39%; API/validation branches remain uncovered. Coverage alone does not establish correctness or security.
+7. **Coverage boundaries:** current total is 90.45%; API/validation branches remain uncovered. Coverage alone does not establish correctness or security.
 
 ## 10. Prioritized Jira-style development backlog
 
@@ -229,8 +230,8 @@ The legacy backlog below assigned JP-004 to PostgreSQL foundations before the cu
 | JP-008 | P1 | Define shared skills/role taxonomy for IT and teaching roles, including PGT/TGT/PRT and subject tags. | JP-007 | Versioned taxonomy, validation tests, examples for both target groups. |
 | JP-009 | P1 | Add resume upload metadata and secure storage adapter interface; define file type/size/retention rules. | JP-004, JP-007 | PDF/DOCX/TXT local upload, ownership, size/type checks, extraction, download, delete, and tests implemented; managed storage/retention remain. |
 | JP-010 | P1 | Implement resume text extraction as a replaceable parser service with structured output and failure states. | JP-009 | PDF/DOCX/TXT text extraction and explicit no-text status implemented; OCR and structured analysis remain. |
-| JP-011 | P1 | Add authorized job-source adapter contract and first approved source integration. | JP-004, JP-008 | Provider terms/config documented, source URLs/timestamps retained, mocked contract tests. |
-| JP-012 | P1 | Normalize and deduplicate source listings while preserving provenance and freshness. | JP-011 | Duplicate/source-update tests and stable identifiers. |
+| JP-011 | P1 | Complete Adzuna account registration, written product licence, and controlled live validation. | JP-004, JP-008 | Adapter, attribution, and mocked tests are implemented; provider approval, account quota, accepted credentials, and live smoke result remain. |
+| JP-012 | P1 | Normalize and deduplicate source listings while preserving provenance and freshness. | JP-011 | Normalization, pagination, source links, and duplicate tests are implemented; provider refresh/retention policy remains tied to licence approval. |
 | JP-013 | P1 | Implement transparent job-match scoring from explicit profile/job evidence. | JP-007, JP-008, JP-012 | Basic deterministic phrase coverage with matched/missing signals implemented; taxonomy-based scoring and provider listings remain. |
 | JP-014 | P2 | Add Gemini client boundary, configuration, timeout/error handling, and prompt safety policy. | JP-007, JP-010, JP-013 | SDK/config/timeouts and mocked LangGraph path implemented; no live key/service verification. |
 | JP-015 | P2 | Add AI resume analysis/optimization and cover-letter/message generation grounded in candidate/job data. | JP-014 | Consent-gated draft endpoints/UI implemented; output evaluation and live provider verification remain. |
@@ -246,13 +247,13 @@ The legacy backlog below assigned JP-004 to PostgreSQL foundations before the cu
 1. Complete remaining API negative-path tests and publish coverage in CI (JP-003).
 2. Verify migrations and deployment operations against real PostgreSQL and Redis services (JP-004?JP-005, JP-021).
 3. Add account lifecycle controls, profile taxonomy, retention, and export/deletion flows (JP-006, JP-008).
-4. Select an authorized job source and implement ingestion, provenance, and deduplication (JP-011?JP-012).
+4. Complete Adzuna account approval, written licensing, and quota confirmation, then run a controlled live smoke search (JP-011); keep public listings disabled until complete.
 5. Improve evidence-based matching and evaluate AI outputs with representative cases (JP-013?JP-015).
 6. Build auditable application readiness and approval flows only after selecting a permitted submission channel (JP-018?JP-020).
 
 ## 11. Risks, assumptions, and decision points
 
-- The repository has no product wireframes, API contract, database deployment target, object-storage target, or job-source provider decision.
+- The repository has no product wireframes, API contract, database deployment target, or object-storage target. Adzuna is the selected source; account approval and product licensing remain outstanding.
 - Gemini model, regional/data handling expectations, request budget, and user-consent language need product decisions before implementation.
 - Job-source terms and access methods must be reviewed per source; scraping is not assumed to be authorized.
 - Resume retention, deletion, export, and use in AI prompts require an explicit privacy policy and data lifecycle design.

@@ -1,12 +1,12 @@
-"""Authorized job-source adapter contracts and Jooble REST adapter."""
+"""Provider-neutral job-source contracts and REST adapters."""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import json
-import re
+import math
 from typing import Callable
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 MAX_PROVIDER_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -98,74 +98,82 @@ class JobProvider(ABC):
         """Search and normalize one page of provider listings."""
 
 
-class JoobleProvider(JobProvider):
-    """Jooble REST API adapter, enabled only with a registered regional key."""
+class AdzunaProvider(JobProvider):
+    """India job-search adapter for Adzuna's REST API."""
 
-    name = "Jooble"
+    name = "Adzuna"
+    country_code = "in"
     supported_filters = frozenset()
 
-    def __init__(self, api_key: str, country_code: str, opener: Callable = urlopen,
+    def __init__(self, app_id: str, app_key: str, opener: Callable = urlopen,
                  timeout: float = 8.0):
-        self.api_key = (api_key or "").strip()
-        self.country_code = (country_code or "").strip().lower()
-        if not self.api_key:
-            raise JobProviderNotConfigured("Jooble credentials are not configured")
-        if not re.fullmatch(r"[a-z]{2}", self.country_code):
-            raise ValueError("JOOBLE_COUNTRY must be a two-letter country code")
+        self.app_id = (app_id or "").strip()
+        self.app_key = (app_key or "").strip()
+        if not self.app_id or not self.app_key:
+            raise JobProviderNotConfigured("Adzuna credentials are not configured")
         self.opener = opener
         self.timeout = timeout
 
     @property
     def endpoint(self):
-        domain = "jooble.org" if self.country_code == "us" else (
-            f"{self.country_code}.jooble.org"
-        )
-        return f"https://{domain}/api/{quote(self.api_key, safe='')}"
+        return "https://api.adzuna.com/v1/api/jobs/in/search"
 
     def search(self, query: JobSearchQuery) -> ProviderPage:
-        request_body = json.dumps(
+        params = urlencode(
             {
-                "keywords": query.keyword,
-                "location": query.location,
-                "page": str(query.page),
-                "ResultOnPage": query.per_page,
-                "companysearch": False,
+                "app_id": self.app_id,
+                "app_key": self.app_key,
+                "results_per_page": min(query.per_page, 50),
+                "what": query.keyword,
+                "where": query.location,
+                "content-type": "application/json",
             }
-        ).encode("utf-8")
+        )
         request = Request(
-            self.endpoint,
-            data=request_body,
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            method="POST",
+            f"{self.endpoint}/{query.page}?{params}",
+            headers={"Accept": "application/json", "User-Agent": "JobPilotAI/1.0"},
+            method="GET",
         )
         try:
             with self.opener(request, timeout=self.timeout) as response:
                 raw_response = response.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
             if len(raw_response) > MAX_PROVIDER_RESPONSE_BYTES:
-                raise JobProviderError("Jooble returned an oversized response")
+                raise JobProviderError("Adzuna returned an oversized response")
             payload = json.loads(raw_response.decode("utf-8"))
         except JobProviderError:
             raise
         except HTTPError as error:
-            if error.code == 403:
-                raise JobProviderUnauthorized("Jooble rejected the configured credentials") from None
+            if error.code in {401, 403}:
+                raise JobProviderUnauthorized(
+                    "Adzuna rejected the configured credentials"
+                ) from None
             if error.code == 429:
-                raise JobProviderRateLimited("Jooble request quota was reached") from None
-            raise JobProviderError("Jooble could not complete the search") from None
-        except (URLError, TimeoutError, OSError, UnicodeDecodeError, json.JSONDecodeError):
-            raise JobProviderError("Jooble is temporarily unavailable") from None
+                raise JobProviderRateLimited(
+                    "Adzuna request quota was reached"
+                ) from None
+            raise JobProviderError("Adzuna could not complete the search") from None
+        except (
+            URLError,
+            TimeoutError,
+            OSError,
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+        ):
+            raise JobProviderError("Adzuna is temporarily unavailable") from None
 
-        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
-            raise JobProviderError("Jooble returned an unsupported response")
+        if not isinstance(payload, dict) or not isinstance(
+            payload.get("results"), list
+        ):
+            raise JobProviderError("Adzuna returned an unsupported response")
         jobs = []
-        for item in payload["jobs"]:
+        for item in payload["results"]:
             normalized = self._normalize(item)
             if normalized is not None:
                 jobs.append(normalized)
         try:
-            total = max(0, int(payload.get("totalCount", len(jobs))))
+            total = max(0, int(payload.get("count", len(jobs))))
         except (TypeError, ValueError):
-            raise JobProviderError("Jooble returned an unsupported response") from None
+            raise JobProviderError("Adzuna returned an unsupported response") from None
         return ProviderPage(jobs, total, query.page, query.per_page)
 
     @classmethod
@@ -173,26 +181,69 @@ class JoobleProvider(JobProvider):
         if not isinstance(item, dict):
             return None
         title = cls._text(item.get("title"))
-        company = cls._text(item.get("company"))
-        url = cls._safe_https_url(item.get("link"))
-        if not title or not company or not url:
+        url = cls._safe_url(item.get("redirect_url"))
+        if not title or not url:
             return None
+
+        company = cls._nested_text(item.get("company"), "display_name")
+        location = cls._nested_text(item.get("location"), "display_name")
         provider_id = cls._text(item.get("id")) or url
-        original_source = cls._text(item.get("source"))
-        attribution = "Jooble" + (f" · {original_source}" if original_source else "")
+        employment_type = " · ".join(
+            value
+            for value in (
+                cls._text(item.get("contract_time")),
+                cls._text(item.get("contract_type")),
+            )
+            if value
+        )
         return NormalizedJob(
             provider=cls.name,
             provider_job_id=provider_id[:180],
             title=title[:200],
             company=company[:200],
-            location=cls._text(item.get("location"))[:200],
-            summary=cls._text(item.get("snippet"))[:4_000],
+            location=location[:200],
+            summary=cls._text(item.get("description"))[:4_000],
             url=url,
-            attribution=attribution[:300],
-            employment_type=cls._optional_text(item.get("type"), 120),
-            salary=cls._optional_text(item.get("salary"), 160),
-            updated_at=cls._optional_text(item.get("updated"), 80),
+            attribution=cls.name,
+            employment_type=employment_type[:120] or None,
+            salary=cls._salary(item),
+            updated_at=cls._optional_text(item.get("created"), 80),
         )
+
+    @classmethod
+    def _salary(cls, item):
+        minimum = cls._number(item.get("salary_min"))
+        maximum = cls._number(item.get("salary_max"))
+        if minimum is None and maximum is None:
+            return None
+        if minimum is not None and maximum is not None:
+            salary = f"{minimum}–{maximum}"
+        elif minimum is not None:
+            salary = f"From {minimum}"
+        else:
+            salary = f"Up to {maximum}"
+        predicted = item.get("salary_is_predicted") in (1, "1", True)
+        return f"{salary} (estimated by Adzuna)" if predicted else salary
+
+    @staticmethod
+    def _number(value):
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return str(value) if 0 <= value <= 1_000_000_000_000 else None
+        if not isinstance(value, float) or not math.isfinite(value):
+            return None
+        if not 0 <= value <= 1_000_000_000_000:
+            return None
+        if value.is_integer():
+            return str(int(value))
+        return format(value, ".15g")
+
+    @classmethod
+    def _nested_text(cls, value, field):
+        if isinstance(value, dict):
+            return cls._text(value.get(field))
+        return cls._text(value)
 
     @staticmethod
     def _text(value):
@@ -208,13 +259,13 @@ class JoobleProvider(JobProvider):
         return text[:limit] or None
 
     @staticmethod
-    def _safe_https_url(value):
+    def _safe_url(value):
         if not isinstance(value, str):
             return None
         url = value.strip()
         try:
             parsed = urlsplit(url)
-            if parsed.scheme != "https" or not parsed.hostname:
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                 return None
             if parsed.username or parsed.password:
                 return None
@@ -224,11 +275,10 @@ class JoobleProvider(JobProvider):
 
 
 def configured_job_providers(environ):
-    """Build adapters only when a registered key and matching region exist."""
-    key = environ.get("JOOBLE_API_KEY", "").strip()
-    country = environ.get("JOOBLE_COUNTRY", "").strip()
-    if not key and not country:
+    """Enable Adzuna only with credentials and explicit licence approval."""
+    enabled = environ.get("ADZUNA_LISTINGS_ENABLED", "").strip().lower() == "true"
+    app_id = environ.get("ADZUNA_APP_ID", "").strip()
+    app_key = environ.get("ADZUNA_APP_KEY", "").strip()
+    if not enabled or not app_id or not app_key:
         return []
-    if not key or not country:
-        return []
-    return [JoobleProvider(key, country)]
+    return [AdzunaProvider(app_id, app_key)]

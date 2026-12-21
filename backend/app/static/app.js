@@ -142,7 +142,7 @@
     try {
       const response = await api("/discovery/providers");
       if (!response.providers.length) {
-        status.textContent = "No authorized job provider is configured. Live listings will appear after a provider account and regional key are configured on the server.";
+        status.textContent = "No licensed job provider is enabled. Adzuna listings remain off until account access and product permissions are confirmed.";
         return;
       }
       status.textContent = `Connected source: ${response.providers.map((provider) => provider.name).join(", ")}. Filters are limited to fields those providers explicitly return.`;
@@ -161,9 +161,20 @@
       heading.className = "discovery-job-heading";
       const details = document.createElement("div");
       addText(details, "h3", job.title);
-      addText(details, "p", `${job.company} · ${job.location || "Location not supplied"}`);
-      heading.append(details);
-      addText(heading, "span", job.attribution, "discovery-attribution");
+      addText(details, "p", `${job.company || "Company not supplied"} · ${job.location || "Location not supplied"}`);
+      if (job.provider === "Adzuna") {
+        const attribution = document.createElement("a");
+        attribution.className = "discovery-attribution adzuna-attribution";
+        attribution.href = "https://www.adzuna.in/";
+        attribution.target = "_blank";
+        attribution.rel = "noopener noreferrer";
+        attribution.textContent = "Adzuna";
+        attribution.setAttribute("aria-label", "Job listing provided by Adzuna");
+        heading.append(details, attribution);
+      } else {
+        heading.append(details);
+        addText(heading, "span", job.attribution, "discovery-attribution");
+      }
       card.append(heading);
       if (job.summary) addText(card, "p", job.summary, "discovery-summary");
       const meta = [job.category, job.experience_level, job.work_mode, job.employment_type, job.salary]
@@ -182,6 +193,10 @@
       trackButton.type = "button";
       trackButton.className = "button button-dark";
       trackButton.textContent = "Track this job";
+      trackButton.disabled = !job.company;
+      if (!job.company) {
+        trackButton.title = "This listing cannot be tracked because the provider did not supply a company.";
+      }
       trackButton.addEventListener("click", async () => {
         if (state.jobs.some((item) => item.url && item.url === job.url)) {
           showToast("This listing is already in your application tracker.");

@@ -9,6 +9,19 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from backend.app.database import init_app as init_database
 from backend.app.rate_limit import limiter
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DOTENV_PATH = PROJECT_ROOT / ".env"
+
+
+def load_local_environment():
+    """Load the repository's local environment file outside production.
+
+    Resolving the path from this module keeps configuration independent of
+    the process working directory. Existing process variables take precedence.
+    """
+    if os.environ.get("APP_ENV", "development").strip().lower() != "production":
+        load_dotenv(dotenv_path=DOTENV_PATH, override=False)
+
 
 def database_uri(instance_path):
     configured_url = os.environ.get("DATABASE_URL", "").strip()
@@ -31,8 +44,7 @@ def database_uri(instance_path):
 
 
 def create_app(test_config=None):
-    if os.environ.get("APP_ENV", "development").lower() != "production":
-        load_dotenv()
+    load_local_environment()
     app = Flask(__name__)
     app.config.from_mapping(
         APP_ENV=os.environ.get("APP_ENV", "development").lower(),

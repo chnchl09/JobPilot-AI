@@ -2,39 +2,43 @@
 
 **Reviewed:** 2026-12-21
 
-This is an engineering review of provider access and fit for JobPilot's IT and teaching searches. It is not a legal opinion or a substitute for accepting each provider's current terms.
+This is an engineering review of provider access and fit for JobPilot's IT and teaching searches. It is not a legal opinion. Current terms and account-specific access should be confirmed with each provider before product use.
 
-## Providers reviewed
+## Active provider decision: Adzuna
 
-| Provider | Vacancy coverage and search | Access, price, and restrictions | Fit |
+Adzuna provides a REST search endpoint for job adverts. The request path includes a country code and page number; `app_id` and `app_key` are required query parameters. The API documents keyword and location search and returns a result count plus results containing an ID, title, description snippet, company, location, redirect URL, optional salary values, contract data, and creation time. JobPilot's adapter targets India (`in`) and preserves those available fields.
+
+Adzuna issues registered API users a free key for evaluation. Its terms allow publishing Adzuna listings subject to attribution: each displayed advert must include the word **Adzuna**, at least 116 × 23 pixels, linked to `http://www.adzuna.co.uk` or the relevant local domain. The UI implements this for India as a visible link to `https://www.adzuna.in/` on each result.
+
+The terms state that commercial, government, or academic API use is subject to a 14-day trial for coverage, quality, and usability validation. Ongoing use in a product or service that generates revenue or leads requires a licence agreement. Therefore, JobPilot must keep listings disabled until the appropriate written licence and use scope are confirmed. Account-specific limits appear in the Adzuna account; the reviewed API terms do not state a universal request quota or public price.
+
+Registration is at [developer.adzuna.com/signup](https://developer.adzuna.com/signup). It requests username, email, password, organisation/group name and website, application type, monthly visitors, primary geographic market, and optionally industry. Credentials must be held server-side as `ADZUNA_APP_ID` and `ADZUNA_APP_KEY`. `ADZUNA_LISTINGS_ENABLED` remains `false` unless account access and the applicable licence have been confirmed.
+
+## Other provider findings
+
+| Provider | Vacancy coverage and search | Access and restrictions | Decision |
 | --- | --- | --- | --- |
-| Jooble REST API | General vacancy search by keywords and location. Their response includes title, company, location, snippet, employment type, source, result link, and updated time. The API does not document category, experience, or remote-mode fields. | Requires registration and a key for each target country/domain. Current docs state a 100-request/day free limit per country key, reset at UTC midnight; higher limits require contacting Jooble. API terms must be reviewed for JobPilot's public/product usage before enabling the source. | Best first broad-market candidate for both IT and teaching keyword searches, subject to regional key and terms review. No key is configured in this repository. |
-| Adzuna | General job-ad search and categories across supported country endpoints. Could search IT and teaching terms, subject to market coverage. | Requires `app_id` and `app_key`. The API terms state a free key is for evaluation. Ongoing use in a product/service that generates revenue or leads requires a licence; displayed adverts have attribution/link requirements. Current account-specific limits and commercial price are not published as a universal tariff. | Potential multi-country option after licensing and current category coverage are confirmed. Not enabled. |
-| USAJOBS | U.S. federal vacancy search by keywords, location, job category, remote indicator, schedule, and page. It is a government/federal source only. | Requires a completed API-key request and a registered user-agent email. Current terms describe public job data as open for lawful commercial/noncommercial reuse, while access still requires credentials and rate limits may change. Source, official announcement link, retrieval date, and non-endorsement notice are encouraged. | Strong source for federal U.S. opportunities, not a general U.S. or international job feed. Could include IT and education roles when federal agencies publish them. Not enabled. |
-| Remotive | Remote-only jobs; categories and text search are documented. Coverage is concentrated in remote-friendly categories, especially software roles. | Public API data is delayed 24 hours. Their documentation asks publishers to link each job to Remotive and identify Remotive as source, advises at most four fetches/day and says over two requests/minute can be blocked. It also describes a private paid API and prohibits sending their jobs to third-party job sites. | Possible IT-only remote source after confirming JobPilot display is permitted. It is not a broad teaching source and is not enabled. |
+| Jooble REST API | General keyword/location search. | The India request previously returned 403. Jooble is no longer selected by configuration; no further troubleshooting or live requests are planned. | Inactive. The provider-neutral interface and discovery service remain. |
+| USAJOBS | U.S. federal vacancies, with government announcement links. | Requires an API-key request and registered user-agent email. Federal source only; current terms and access limits must be reviewed for intended use. | Not enabled. |
+| Remotive | Remote-only roles, with software-heavy coverage. | Data is delayed; its terms include attribution and restrictions on third-party job-site distribution. | Not enabled. |
 
-## Recommendation
+## Architecture and safety decisions
 
-Start with one Jooble country key for a controlled integration test, after reviewing Jooble's current API terms for the intended JobPilot use. Its documented query shape fits keyword/location search, but it does not supply explicit category, experience, or work-mode metadata. The application must not manufacture those values from titles or descriptions. Unsupported filters should return a clear error until a provider supplies those fields.
-
-For broader product use, compare the Jooble account terms with an Adzuna licence. If U.S. federal roles are valuable, evaluate USAJOBS separately because it offers clean official announcement links and broader public-data reuse terms, but only federal roles. Do not aggregate or republish Remotive data until its third-party-site restrictions are clarified for this product.
-
-## Architecture decision
-
-- Provider credentials stay in server environment/secret storage. The API-key-bearing Jooble URL is not logged or returned to clients.
-- A provider adapter returns normalized, attributed results. Search is live/on-demand; no third-party listing table is added. The existing `JobApplication` model remains for candidate-owned tracking records.
-- A provider must declare supported filters. Category, experience, and work mode are only populated/filtered from explicit provider fields. No inferred qualifications or listing metadata.
-- Search errors are mapped to stable API errors, with provider secrets and raw upstream response bodies removed.
-- Applications are never submitted to providers. A candidate can use an original source link and separately save a listing into the existing tracker.
+- `JobProvider`, `JobSearchQuery`, `ProviderPage`, and `NormalizedJob` remain provider-neutral contracts.
+- The Adzuna adapter uses a fixed India endpoint and server-side `app_id`/`app_key`. It bounds time and response size and maps authentication, rate-limit, and upstream errors without returning credentials or raw response content.
+- Adzuna is the only provider built by configuration. Both credentials and the explicit `ADZUNA_LISTINGS_ENABLED=true` licensing gate are required. The example environment keeps the gate false.
+- The adapter supports keyword and location. It does not infer category, experience, or work-mode values from titles or snippets; unsupported filters continue to return an explicit error.
+- Results are searched on demand and not persisted as provider job entities. Existing candidate-owned application tracking remains account-scoped.
+- Automated tests use dummy credentials and mocked HTTP responses. No live Adzuna request is part of tests.
+- Public/product listings must remain disabled until the account is approved and the applicable written licence and exact attribution/display rules are confirmed.
 
 ## Official sources
 
-- [Jooble REST API docs](https://help.jooble.org/en/support/solutions/articles/60001448238)
-- [Jooble API connection/key guide](https://help.jooble.org/en/support/solutions/articles/60000922689-how-to-connect-to-the-jooble-rest-api-after-receiving-the-key)
-- [Jooble API registration portal](https://jooble.org/api/about)
 - [Adzuna API overview](https://developer.adzuna.com/overview)
-- [Adzuna API terms](https://developer.adzuna.com/docs/terms_of_service)
+- [Adzuna job search endpoint](https://developer.adzuna.com/docs/search)
+- [Adzuna API terms of service](https://developer.adzuna.com/docs/terms_of_service)
+- [Adzuna API registration](https://developer.adzuna.com/signup)
+- [Jooble REST API documentation](https://help.jooble.org/en/support/solutions/articles/60001448238-rest-api-documentation)
 - [USAJOBS authentication](https://developer.usajobs.gov/guides/authentication)
 - [USAJOBS search API reference](https://developer.usajobs.gov/api-reference/get-api-search)
-- [USAJOBS access request and terms](https://developer.usajobs.gov/apirequest/index)
 - [Remotive API docs and terms](https://github.com/remotive-com/remote-jobs-api/blob/main/README.md)

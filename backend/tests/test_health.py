@@ -38,6 +38,18 @@ def test_discovery_page_wires_search_and_tracking_calls_to_backend(client):
     assert 'api("/jobs", {' in script
 
 
+def test_discovery_cards_show_required_adzuna_attribution(client):
+    script = client.get("/static/app.js").get_data(as_text=True)
+    styles = client.get("/static/app.css").get_data(as_text=True)
+
+    assert 'job.provider === "Adzuna"' in script
+    assert 'https://www.adzuna.in/' in script
+    assert 'attribution.textContent = "Adzuna"' in script
+    assert ".adzuna-attribution" in styles
+    assert "min-width:116px" in styles
+    assert "min-height:23px" in styles
+
+
 def test_frontend_styles_are_served(client):
     response = client.get("/static/app.css")
 

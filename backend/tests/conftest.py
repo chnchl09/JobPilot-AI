@@ -5,8 +5,9 @@ from backend.app.database import db
 
 
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
     """Create an isolated Flask application for each test."""
+    monkeypatch.setenv("ADZUNA_LISTINGS_ENABLED", "false")
     database_path = (tmp_path / "jobpilot-test.sqlite3").as_posix()
     application = create_app(
         {
