@@ -127,6 +127,13 @@ def test_create_job_rejects_invalid_date(client, auth_headers):
     assert "applied_on" in response.get_json()["error"]["message"]
 
 
+def test_create_job_rejects_url_above_storage_limit(client, auth_headers):
+    response = create_job(client, auth_headers, url="https://example.com/" + "x" * 2050)
+
+    assert response.status_code == 400
+    assert "url" in response.get_json()["error"]["message"]
+
+
 def test_update_nonexistent_job_returns_not_found(client, auth_headers):
     response = client.patch(
         "/api/v1/jobs/does-not-exist", json={"status": "applied"}, headers=auth_headers

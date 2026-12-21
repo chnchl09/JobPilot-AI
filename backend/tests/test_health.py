@@ -4,6 +4,47 @@ from flask import abort
 from backend.app import create_app
 
 
+def test_homepage_serves_jobpilot_workspace(client):
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert b"jobpilot" in response.data
+    assert b"applications" in response.data
+    assert b"landing-screen" in response.data
+    assert b"profile-view" in response.data
+    assert b"resume-view" in response.data
+    assert b"ai-view" in response.data
+    assert b"matching-view" in response.data
+    assert b"discovery-view" in response.data
+    assert b"job-details-dialog" in response.data
+
+
+def test_frontend_assets_are_served(client):
+    response = client.get("/static/app.js")
+
+    assert response.status_code == 200
+    assert b"/api/v1" in response.data
+
+
+def test_discovery_page_wires_search_and_tracking_calls_to_backend(client):
+    page = client.get("/").get_data(as_text=True)
+    script = client.get("/static/app.js").get_data(as_text=True)
+
+    assert 'href="#discover"' in page
+    assert 'id="discovery-form"' in page
+    assert 'id="discovery-results"' in page
+    assert 'api("/discovery/providers")' in script
+    assert 'api(`/discovery/search?${params}`)' in script
+    assert 'api("/jobs", {' in script
+
+
+def test_frontend_styles_are_served(client):
+    response = client.get("/static/app.css")
+
+    assert response.status_code == 200
+    assert b"landing-screen" in response.data
+
+
 def test_health_endpoint_returns_expected_payload(client):
     response = client.get("/api/v1/health")
 
@@ -67,6 +108,8 @@ def test_api_response_sets_security_and_no_cache_headers(client):
 
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+    assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Cache-Control"] == "no-store"
 
 
@@ -75,6 +118,17 @@ def test_request_size_limit_returns_json_error(app, client):
     response = client.post(
         "/api/v1/auth/register",
         data=b"{" + b" " * 20 + b"}",
+        content_type="application/json",
+    )
+
+    assert response.status_code == 413
+    assert response.get_json()["error"]["code"] == "request_too_large"
+
+
+def test_json_limit_is_smaller_than_resume_upload_limit(client):
+    response = client.post(
+        "/api/v1/auth/register",
+        data=b"{" + b" " * (1024 * 1024) + b"}",
         content_type="application/json",
     )
 

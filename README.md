@@ -1,6 +1,6 @@
 # JobPilot AI
 
-JobPilot is a Flask API for managing a personal job search. This repository currently delivers the backend MVP: account registration and login, bearer-token authentication, and private job application tracking. The API does not call an AI provider; resume parsing, recommendations, and automated job discovery are not part of this implementation.
+JobPilot is a Flask web app and API for managing a personal job search. It includes account registration/login, private job tracking, candidate profile/preferences, resume extraction, deterministic profile phrase matching, and optional consent-gated Gemini assistance. JP-004 adds an authorized-provider discovery foundation and a credential-gated Jooble adapter. No provider credentials are configured by default, so live job search remains unavailable until a registered regional provider key is configured. The app never invents listings or submits applications externally.
 
 ## Requirements and local setup
 
@@ -12,10 +12,13 @@ py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
+python -m flask --app backend.run db upgrade
 python -m backend.run
 ```
 
-The app loads `.env` for local settings. The local Waitress WSGI server listens on `127.0.0.1:5000` by default. Set `PORT`, `HOST`, or `WAITRESS_THREADS` to adjust its listener; a deployment normally sets `HOST=0.0.0.0` behind its HTTPS proxy. The database file and its parent directory are created on first startup. Keep the database file on persistent storage; losing it loses accounts, tokens, and job records.
+The app loads `.env` for local settings. The local Waitress WSGI server listens on `127.0.0.1:5000` by default. Set `PORT`, `HOST`, or `WAITRESS_THREADS` to adjust its listener; a deployment normally sets `HOST=0.0.0.0` behind its HTTPS proxy. Local development uses SQLite by default. Run migrations before starting the service; the app no longer creates or changes tables at startup.
+
+Open `http://127.0.0.1:5000/` for the public landing page. Sign in or register to open the dashboard. The workspace includes job application list/create/edit/details, candidate profile and preferences, and session settings. The same Flask process serves the frontend and `/api/v1` backend, so local setup does not require a separate frontend server or Node.js toolchain. The browser keeps the bearer token in memory for the active page; refreshing the page requires signing in again.
 
 ## API
 
@@ -23,11 +26,24 @@ All routes are under `/api/v1`. JSON errors use `{ "error": { "code": "...", "me
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| GET | `/health` | No | Check API and SQLite availability |
+| GET | `/health` | No | Check API and configured database availability |
 | POST | `/auth/register` | No | Create an account and return a bearer token |
 | POST | `/auth/login` | No | Verify credentials and issue a bearer token |
 | GET | `/auth/me` | Bearer | Return the current account |
 | POST | `/auth/logout` | Bearer | Revoke the current token |
+| GET | `/profile` | Bearer | Read the current candidate profile and job preferences |
+| PUT | `/profile` | Bearer | Create or update the current candidate profile and preferences |
+| GET | `/resumes` | Bearer | List the current user's private resume metadata |
+| POST | `/resumes` | Bearer | Upload and extract PDF, DOCX, or UTF-8 TXT resume text |
+| GET | `/resumes/<id>` | Bearer | Read owned resume metadata |
+| GET | `/resumes/<id>/text` | Bearer | Read extracted text from an owned resume |
+| GET | `/resumes/<id>/file` | Bearer | Download an owned resume |
+| DELETE | `/resumes/<id>` | Bearer | Delete an owned resume and its stored file |
+| POST | `/matches/score` | Bearer | Compare saved profile phrases with a job description supplied by the user |
+| GET | `/discovery/providers` | Bearer | List configured provider names and explicit filter capabilities |
+| GET | `/discovery/search` | Bearer | Search authorized providers by keyword/location with supported filters and pagination |
+| GET | `/ai/status` | Bearer | Check whether the server has Gemini configured |
+| POST | `/ai/assist` | Bearer | Run a consent-gated LangGraph/Gemini draft workflow |
 | GET | `/jobs` | Bearer | List owned jobs; supports `status`, `limit`, `offset` |
 | POST | `/jobs` | Bearer | Create a job application |
 | GET | `/jobs/<id>` | Bearer | Read an owned job |
@@ -55,9 +71,28 @@ Tokens expire after 12 hours. Logout revokes the token immediately. Passwords an
 
 ## Configuration and deployment notes
 
-`JOBPILOT_DATABASE` sets the SQLite file location. For local development, the default is `backend/instance/jobpilot.sqlite3`. Configure a writable persistent disk for deployments and back up that file. SQLite is appropriate for a small single-node MVP; use a managed relational database and a migration system before scaling to multiple application instances or making schema changes in production.
+`DATABASE_URL` selects the database. Production mode (`APP_ENV=production`) requires PostgreSQL and the `psycopg` driver; a missing or SQLite URL fails during startup. A standard `postgresql://` URL is adapted to `postgresql+psycopg://`. For local development, leave `DATABASE_URL` empty and optionally set `JOBPILOT_DATABASE`; the default SQLite file is `backend/instance/jobpilot.sqlite3`.
 
-The app enforces a 1 MiB request limit, parameterizes SQL values, scopes job queries to the authenticated account, and returns a database-aware health result. Waitress is the production WSGI server and can run on Windows or Linux. A public deployment still needs HTTPS termination, request rate limiting, monitoring, backup/restore procedures, and a hosting-specific deployment pipeline. Do not expose bearer tokens in logs or URLs.
+Login and registration are rate limited. Local development uses an in-memory counter. Production requires `RATELIMIT_STORAGE_URI` to be a TLS Redis URL (`rediss://...`) so limits are shared across Waitress workers and application instances. Store the Redis URL in the hosting secret manager, not source control. `TRUSTED_PROXY_COUNT` defaults to zero. Set it only to the exact number of trusted reverse proxies that overwrite forwarded headers; otherwise client IP spoofing could bypass rate limits.
+
+Use Alembic through Flask-Migrate to apply schema changes:
+
+```powershell
+python -m flask --app backend.run db upgrade
+python -m flask --app backend.run db current
+```
+
+Review generated migration files before applying them to a production database. Back up an existing database first. An existing database created by the earlier SQLite MVP has no Alembic revision; after verifying its schema matches the initial migration, record that baseline with `python -m flask --app backend.run db stamp f75d61aeeb6a` instead of running the initial create-tables migration against existing tables. Moving existing SQLite data into a new PostgreSQL database is not automated yet.
+
+JSON requests are limited to 1 MiB. Resume uploads accept PDF, DOCX, or UTF-8 TXT files up to 5 MiB; extracted text is capped at 100,000 characters and stored only for the owning account. Local files go under `backend/instance/resumes` by default. Production must set `RESUME_STORAGE_DIR` to an absolute persistent volume path; this local filesystem adapter is not a substitute for encrypted managed object storage.
+
+To enable discovery, register for a country-specific Jooble REST API key through its official portal, review the provider terms for your product use, and set `JOOBLE_COUNTRY` and `JOOBLE_API_KEY` in the local `.env` or hosting secret manager. The key stays on the server. Jooble currently documents a free quota of 100 searches per day per country key; quotas or terms can change. The API adapter supports keyword and location only. Category, experience, and work-mode filters are unavailable unless a configured provider explicitly supplies and supports those fields. See [provider research and access notes](docs/JOB_PROVIDER_RESEARCH.md).
+
+To enable AI assistance, set `GEMINI_API_KEY` in the local `.env` or hosting secret manager and optionally set `GEMINI_MODEL`. The key stays on the server. AI requests require an explicit consent flag; the UI explains that the selected resume, relevant profile details, and pasted job description may be sent to Google Gemini. Generated text is returned as a draft and must be reviewed. The matching endpoint is deterministic phrase overlap over candidate-entered skills, teaching subjects, and target roles; it is not a prediction. RAG is not used because the current user-selected resume and job description fit directly in a request and there is no separate retrieval corpus.
+
+For job discovery, see the provider access and licensing notes in [JOB_PROVIDER_RESEARCH.md](docs/JOB_PROVIDER_RESEARCH.md). Jooble does not document category, experience, or work-mode metadata, so the API rejects those filters for Jooble instead of inferring them. Provider listings are searched on demand and are not stored as job entities; a candidate can save one to the existing tracker.
+
+The app uses SQLAlchemy models and parameterized ORM queries, scopes job and resume queries to the authenticated account, and returns a database-aware health result. Waitress is the WSGI server and can run on Windows or Linux. A public deployment still needs HTTPS termination, monitoring, backup/restore procedures, and a hosting-specific deployment pipeline. Do not expose bearer tokens, Redis URLs, database URLs, resume content, or resume files in logs or URLs.
 
 ## Tests and coverage
 
@@ -67,6 +102,6 @@ Run the full suite from PowerShell:
 python -m pytest -v
 ```
 
-Pytest creates a separate temporary SQLite file for every test. Coverage reports the application package and fails below 80%. The executable launcher `backend/run.py` is outside the measured application package because importing it is a server entry point, not a unit-level service operation.
+Pytest creates a separate temporary SQLite file for every test. Coverage reports the application package and fails below 80%. The executable launcher `backend/run.py` is outside the measured application package because importing it is a server entry point, not a unit-level service operation. AI provider tests mock the Gemini SDK, including configured success and sanitized provider failure; they do not call Google live. Discovery provider and API behavior are covered with mocked providers. No live job-provider call is made by tests.
 
-GitHub Actions runs the same pytest command on pushes and pull requests to `main` and `master`.
+GitHub Actions checks dependency consistency with `pip check`, compiles the backend and migration files, and runs pytest with coverage on pushes and pull requests to `main` and `master`. The tests exercise migrations against isolated SQLite databases. They do not establish PostgreSQL or Redis production compatibility.

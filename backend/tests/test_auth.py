@@ -1,6 +1,7 @@
 import hashlib
 
-from backend.app.database import get_db
+from backend.app.database import db
+from backend.app.models import AccessToken, User
 
 
 def test_registration_returns_user_and_bearer_token(client):
@@ -24,11 +25,10 @@ def test_registration_stores_only_hashed_password_and_token(client, app):
     token = response.get_json()["token"]
 
     with app.app_context():
-        db = get_db()
-        user = db.execute("SELECT password_hash FROM users").fetchone()
-        access_token = db.execute("SELECT token_hash FROM access_tokens").fetchone()
-        assert user["password_hash"] != "a-secure-test-password"
-        assert access_token["token_hash"] != token
+        user = db.session.query(User).one()
+        access_token = db.session.query(AccessToken).one()
+        assert user.password_hash != "a-secure-test-password"
+        assert access_token.token_hash != token
 
 
 def test_registration_rejects_invalid_input(client):
@@ -104,14 +104,29 @@ def test_bearer_token_with_invalid_scheme_is_rejected(client):
 def test_expired_bearer_token_is_rejected(client, app, account, auth_headers):
     token_hash = hashlib.sha256(account["token"].encode("utf-8")).hexdigest()
     with app.app_context():
-        db = get_db()
-        db.execute(
-            "UPDATE access_tokens SET expires_at = ? WHERE token_hash = ?",
-            ("2000-01-01T00:00:00+00:00", token_hash),
-        )
-        db.commit()
+        token = db.session.get(AccessToken, token_hash)
+        token.expires_at = "2000-01-01T00:00:00+00:00"
+        db.session.commit()
 
     response = client.get("/api/v1/auth/me", headers=auth_headers)
 
     assert response.status_code == 401
     assert response.get_json()["error"]["code"] == "invalid_token"
+
+
+def test_login_is_rate_limited(client):
+    for _ in range(5):
+        response = client.post(
+            "/api/v1/auth/login",
+            json={"email": "unknown@example.com", "password": "wrong-password"},
+        )
+        assert response.status_code == 401
+
+    limited_response = client.post(
+        "/api/v1/auth/login",
+        json={"email": "unknown@example.com", "password": "wrong-password"},
+    )
+
+    assert limited_response.status_code == 429
+    assert limited_response.get_json()["error"]["code"] == "rate_limited"
+    assert int(limited_response.headers["Retry-After"]) > 0

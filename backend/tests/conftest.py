@@ -1,14 +1,26 @@
 import pytest
 
 from backend.app import create_app
+from backend.app.database import db
 
 
 @pytest.fixture
 def app(tmp_path):
     """Create an isolated Flask application for each test."""
-    application = create_app({"DATABASE": str(tmp_path / "jobpilot-test.sqlite3")})
+    database_path = (tmp_path / "jobpilot-test.sqlite3").as_posix()
+    application = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{database_path}",
+            "RESUME_STORAGE_DIR": (tmp_path / "resume-files").as_posix(),
+        }
+    )
     application.config["TESTING"] = True
-    return application
+    with application.app_context():
+        db.create_all()
+    yield application
+    with application.app_context():
+        db.session.remove()
+        db.engine.dispose()
 
 
 @pytest.fixture
